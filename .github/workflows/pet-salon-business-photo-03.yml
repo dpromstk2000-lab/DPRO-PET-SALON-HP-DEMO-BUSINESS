@@ -1,0 +1,105 @@
+name: PET SALON BUSINESS PHOTO 03 - JAPANESE PHOTOGRAPHY
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pet-salon-business-photo-03.yml'
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: pet-salon-business-photo-03
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify images and update only image references
+        shell: python
+        run: |
+          from pathlib import Path
+          from html.parser import HTMLParser
+          from urllib.parse import urlsplit
+          import hashlib, re
+
+          expected = {'style-dachshund-calm.jpg': 'ff992267a876481f6f2de935890968e8204efe4e', 'style-toy-poodle-teddy.jpg': 'f125ccb4bf9c7d8cdbcbceba516e71c38fa5d9ed', 'style-pomeranian-cute.jpg': '6578844e73265a033877c906a944f430e6c76e24', 'style-04-cavapoo.jpg': '31dd318dafb90bb7330a54aef25702868f2f0d90'}
+          changes = {'index.html': [('https://images.pexels.com/photos/19145885/pexels-photo-19145885.jpeg?auto=compress&cs=tinysrgb&w=1500', 'business-service-trimming.jpg'), ('https://images.pexels.com/photos/19145893/pexels-photo-19145893.jpeg?auto=compress&cs=tinysrgb&w=1500', 'business-service-hotel.jpg'), ('https://images.unsplash.com/photo-1583511655857-d19b40a7a54e?auto=format&fit=crop&w=1300&q=88', 'style-pomeranian-cute.jpg'), ('https://images.unsplash.com/photo-1558788353-f76d92427f16?auto=format&fit=crop&w=1600&q=88', 'business-service-aftercare.jpg')], 'concept.html': [('https://images.unsplash.com/photo-1535930749574-1399327ce78f?auto=format&fit=crop&w=1500&q=88', 'business-service-aftercare.jpg')], 'hotel.html': [('https://images.unsplash.com/photo-1548199973-03cce0bbc87b?auto=format&fit=crop&w=1400&q=88', 'business-service-hotel.jpg')], 'access.html': [('https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&fit=crop&w=1500&q=86', 'business-consultation.jpg'), ('alt="サロン内装イメージ"', 'alt="サロンでお客様をご案内する女性スタッフ（DEMOイメージ）"')]}
+          allowed = ['index.html', 'concept.html', 'hotel.html', 'access.html', 'staff.html', 'gallery.html']
+          version = "20261207-photo03"
+          for name, digest in expected.items():
+              data = Path(name).read_bytes()
+              actual = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"Wrong photo revision: {name}. Upload photo ZIP first.")
+
+          class Images(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.images = []
+              def handle_starttag(self, tag, attrs):
+                  if tag == "img":
+                      self.images.append(dict(attrs).get("src", ""))
+
+          def refs(s):
+              p = Images(); p.feed(s); return p.images
+
+          pending = {}
+          for path in sorted(Path('.').glob('*.html')):
+              original = path.read_bytes().decode('utf-8')
+              s = original
+              for old, new in changes.get(path.name, []):
+                  if s.count(old) == 1:
+                      s = s.replace(old, new, 1)
+                  elif s.count(old) == 0 and new in s:
+                      pass  # idempotent rerun
+                  else:
+                      raise SystemExit(f"Unexpected reference in {path}: {old}")
+              if path.name in allowed:
+                  s = re.sub(r'(<img\b[^>]*?\bsrc=["\'])([A-Za-z0-9_-]+\.jpg)(?:\?v=20261207-photo03)?(["\'])', lambda m: m[1]+m[2]+'?v='+version+m[3], s, flags=re.I)
+              if len(refs(original)) != len(refs(s)):
+                  raise SystemExit(f"Image count changed: {path}")
+              for src in refs(s):
+                  u = urlsplit(src)
+                  if u.scheme or u.netloc or not u.path or not Path(u.path).is_file():
+                      raise SystemExit(f"Missing/external image: {path}: {src}")
+                  if Path(u.path).suffix.lower() != '.jpg':
+                      raise SystemExit(f"Unexpected image: {path}: {src}")
+              if s != original:
+                  if path.name not in allowed: raise SystemExit(f"Unexpected change: {path}")
+                  pending[path] = s
+              print(f"PASS {path}: {len(refs(s))} image references")
+          for path, s in pending.items():
+              path.write_bytes(s.encode('utf-8'))
+          print(f"PASS: {len(pending)} HTML files updated; no CSS, JS, API, DB or auth changes")
+      - name: Commit verified photo references
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check
+          git add -- index.html concept.html hotel.html access.html staff.html gallery.html
+          if git diff --cached --quiet; then
+            echo 'No reference changes needed'
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'fix: BUSINESS CLASS Japanese photography references [PHOTO-03]'
+            git push origin HEAD:main
+          fi
+      - name: Request GitHub Pages rebuild
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/pages-build.json -w '%{http_code}' -L -X POST \
+            -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages/builds")
+          echo "Pages rebuild request HTTP ${code}"
+          cat /tmp/pages-build.json
+          case "$code" in 2*) ;; *) echo '::warning::Pages rebuild not confirmed; check deployment separately' ;; esac
